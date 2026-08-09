@@ -11,6 +11,7 @@ String ssid = "";
 String password = "";
 bool wifiCredentials = false;
 bool bulbState = false;
+const int ledPin = 2;
 
 // ==================== STATE MACHINE ====================
 enum SystemState {
@@ -446,8 +447,10 @@ void handleBulb() {
   String stateParam = server.arg("state");
   if (stateParam == "on") {
     bulbState = true;
+    digitalWrite(ledPin, HIGH);
   } else if (stateParam == "off") {
     bulbState = false;
+    digitalWrite(ledPin, LOW);
   }
 
   String json = "{\"state\":\"" + String(bulbState ? "on" : "off") + "\"}";
@@ -464,6 +467,7 @@ void handleCaptivePortal() {
 void setup() {
   Serial.begin(115200);
   delay(1000);
+  pinMode(ledPin, OUTPUT);
 
   preferences.begin("wifi-config", true);
   ssid = preferences.getString("ssid", "");
@@ -578,101 +582,3 @@ void loop() {
       break;
   }
 }
-
-
-/*
-=============================================================================
-  EXPLANATION OF LESS COMMON / TRICKY PARTS
-=============================================================================
-
-1) PROGMEM + FPSTR()
-----------------------
-The HTML string is stored in flash memory (PROGMEM) instead of RAM.
-ESP32 has plenty of flash but limited RAM. A large HTML string in RAM
-would waste memory. FPSTR() converts the PROGMEM pointer back to a
-regular String object temporarily so we can call .replace() on it.
-The result of .replace() is a normal RAM String, which is fine because
-we only hold it briefly while sending the HTTP response.
-
-2) WiFi.scanNetworks(true)  -- the "true" parameter
-----------------------------------------------------
-Passing "true" makes the scan ASYNCHRONOUS (non-blocking).
-Without it, scanNetworks() blocks for 2-5 seconds, during which
-the web server becomes unresponsive and DNS captive portal stops
-working. With async scan, loop() keeps running, and we poll the
-result using WiFi.scanComplete() in the STATE_SCANNING case.
-
-  Return values of WiFi.scanComplete():
-    -2  = WIFI_SCAN_FAILED  (scan didn't start or failed)
-    -1  = scan still running (keep waiting)
-   >=0  = number of networks found (scan is done)
-
-3) WiFi.scanDelete()
---------------------
-After reading scan results, you MUST call scanDelete() to free the
-internal buffer. If you forget, the next scan will fail or return
-stale data. This is a common source of bugs.
-
-4) WiFi.disconnect(true, true)
--------------------------------
-First "true"  = turn off the WiFi radio (save power).
-Second "true" = clear the stored SSID/password from the ESP32's
-                internal WiFi library cache.
-Without the second flag, ESP32 may auto-reconnect to a wrong AP.
-
-5) WiFi.mode(WIFI_AP_STA)
---------------------------
-Runs both Access Point AND Station simultaneously.
-- AP mode: creates "ESP32-Config-AP" so the user can always connect.
-- STA mode: connects to the user's home WiFi as a client.
-This dual mode is what lets the captive portal work while also
-maintaining an internet connection.
-
-6) DNSServer with wildcard "*"
--------------------------------
-dnsServer.start(DNS_PORT, "*", IPAddress(192,168,4,1));
-
-The "*" means: intercept ALL DNS queries and reply with 192.168.4.1
-regardless of what domain the phone/browser is asking for.
-This is how captive portals work -- when a phone connects to the AP
-and tries to load "captive.apple.com" or any random URL, the DNS
-server tells it "that domain is at 192.168.4.1" which is our ESP32.
-The browser then loads our page instead.
-
-The catch-all handler handleCaptivePortal() sends a 302 redirect
-to "http://192.168.4.1/" for any URL that doesn't match /, /save,
-or /bulb. Combined with the DNS trick, this ensures the user
-always lands on our page.
-
-7) server.onNotFound(handleCaptivePortal)
-------------------------------------------
-Any request that doesn't match a registered route (/, /save, /bulb)
-gets redirected to the root page. This is essential for captive
-portals because phones/browsers try many different URLs when
-detecting a captive portal (e.g., generate_204, hotdetect, etc.).
-
-8) R"rawliteral(...)rawliteral"
--------------------------------
-This is a C++11 "raw string literal". Everything between ( and )
-is treated as plain text -- no need to escape quotes, backslashes,
-or special characters. The "rawliteral" is just an arbitrary
-delimiter name; it can be any word. This makes embedding HTML/CSS/JS
-inside C++ code much cleaner.
-
-9) Why stateStartTime is reset in each state transition
---------------------------------------------------------
-Each state (SCANNING, CONNECTING) has its own timeout. By recording
-when we ENTERED that state, we can calculate how long we've been
-waiting and bail out if it takes too long. Without this, a failed
-scan or connection could hang the state machine forever.
-
-10) The bulb toggle uses fetch() with JSON response
-----------------------------------------------------
-Instead of a full page reload, the JavaScript sends a lightweight
-GET request to /bulb?state=on (or off). The ESP32 replies with a
-tiny JSON payload {"state":"on"} and the JavaScript updates only
-the relevant UI elements. This is much faster and smoother than
-reloading the entire HTML page for a single toggle.
-
-=============================================================================
-*/
